@@ -8,3 +8,4 @@ workers_dev = true
 # 或在 Cloudflare Dashboard -> Workers -> cf-docker-worker
 #   -> Settings -> Domains & Routes -> Add Custom Domain 手动绑定。
 # routes = [{ pattern = "docker.example.com", custom_domain = true }]
+# Deployed via GitHub Actions.
