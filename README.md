@@ -1,85 +1,54 @@
-# CF Docker Worker 🚀
+# cf-docker-worker
 
-基于 **Cloudflare Workers** 的私有 Docker Hub 镜像加速与反向代理服务，专为国内 Docker 客户端提供无感、高速、免改名的镜像拉取体验。
+基于 [dannyge/cf-docker-worker](https://github.com/dannyge/cf-docker-worker)（Apache-2.0）的私有 Docker Hub 镜像源，部署在 Cloudflare Workers，GitHub Actions 自动部署。
 
----
+只代理 Docker Hub（`registry-mirrors` 免改名拉取）。GHCR / GCR / quay 等不在范围内：它们的镜像层不在国内可直连的 CDN 上，Worker 只代理元数据解决不了层下载。
 
-## 🌟 核心特性
+## 与上游的差异（已修正）
 
-- **原生零侵入体验**：
-  - 作为 Docker Daemon 的标准 `registry-mirrors` 运行。
-  - 客户端直接执行原生的 `docker pull nginx`、`docker pull redis`，**完全不需要修改镜像名称或加前缀**。
-- **安全防盗刷保护**：
-  - **路径 Secret Token 鉴权**：在镜像拉取路径中加入专属私有密钥（如 `/v2/<SECRET_TOKEN>/...`）。
-  - **隐身防御**：未授权访问或非法探测统一返回空 `404 Not Found`，彻底隐藏服务指纹。
-- **Docker Hub 凭据注入 (防 429)**：
-  - 支持通过 Cloudflare Worker Secrets 注入只读 Personal Access Token，彻底规避共享 IP 频繁拉取触发的 429 限制。
-- **CI/CD 自动化部署**：内置 GitHub Actions 工作流，代码推送即可自动部署。
+1. **未设置 `SECRET_TOKEN` 时全部 404**。上游默认开放，等于公开代理，容易被盗刷、触发 Cloudflare 滥用处置。
+2. **镜像层 307 直连 CloudFront**（`redirect: 'manual'`）。上游用 `redirect: 'follow'`，所有层字节都经 Worker 转发，慢且吃额度，与其 README 声称的“直连 CDN”不符。
+3. **鉴权 realm 指回本 Worker**，Docker Hub 只读凭据注入才会真正执行、避免匿名 429。上游 realm 直指 `auth.docker.io`，注入代码永远跑不到。
+4. 只允许 GET/HEAD、只代理 `/v2/`、token 只发 `repository:*:pull` scope。
 
----
+## 部署（GitHub Actions）
 
-## 💡 为什么本项目专注于 Docker Hub？（关于 GHCR / GCR / K8s 的说明）
+在仓库 **Settings → Secrets and variables → Actions** 添加：
 
-在容器镜像分发规范中，Docker Registry 采用 **“元数据（Manifest）与实际镜像层（Blob）分离”** 的分布式架构：
-1. **Docker Hub 的优势**：Docker Hub 的实际镜像层（Blob）托管在 **AWS CloudFront 全球 CDN**（`*.cloudfront.docker.com`）上。CloudFront 在国内各地区连通性良好且速度极快，因此通过 Worker 代理元数据后，客户端可以直接直连 CDN 全速下载镜像层，达到真正的免翻加速。
-2. **不支持 GHCR / GCR / K8s / Quay 的原因**：
-   - GitHub (GHCR) 的实际数据层托管在 `pkg-containers.githubusercontent.com`。
-   - Google (GCR / K8s) 的实际数据层托管在 Google Cloud Storage。
-   - 这些底层存储域名在国内直连网络下存在强力阻断或严重丢包，客户端即使能通过 Worker 获取元数据，也无法在直连状态下拉取到实际的数据层（Blob 会报连接超时）。
-   - 因此，拉取第三方镜像源建议直接在代理环境下进行原生拉取，无需通过 Worker 二次转发。
+| Secret | 说明 |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API 令牌，模板选 **Edit Cloudflare Workers**（绑自定义域名时账号/区域资源选对应域名） |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 账号 ID |
+| `SECRET_TOKEN` | 镜像源私有密钥，自己生成：`openssl rand -hex 24` |
+| `DOCKERHUB_USER` / `DOCKERHUB_TOKEN` | 可选，Docker Hub 只读 PAT，防匿名拉取 429 |
 
----
+然后到 **Actions → Deploy Docker Proxy Worker → Run workflow** 手动跑一次；之后每次 push 到 `main` 自动测试、部署并同步 Worker 密钥。Fork 仓库默认禁用 Actions，第一次需在 Actions 页点 **I understand my workflows, enable them**。
 
-## 🛠️ 快速开始
+绑定自定义域名（推荐，`workers.dev` 在国内常被 DNS 污染）：把 `wrangler.toml` 里 `routes` 改成你的域名并取消注释后 push；或在 Cloudflare Dashboard → Workers → `cf-docker-worker` → Settings → Domains & Routes → Add Custom Domain 手动绑定 `docker.<你的域名>`（域名需已托管在同一 Cloudflare 账号）。
 
-### 1. 仓库与环境变量准备
-在 GitHub 仓库的 **Settings -> Secrets and variables -> Actions** 中添加以下两个部署凭据：
-- `CLOUDFLARE_API_TOKEN`：Cloudflare API 令牌（需具备 Workers 编辑权限）
-- `CLOUDFLARE_ACCOUNT_ID`：Cloudflare 账户 ID
+本地部署也可以：`npm install && npx wrangler deploy`，再用 `npx wrangler secret put SECRET_TOKEN` 设置密钥。
 
-### 2. 绑定自定义域名
-在 Cloudflare Worker 控制台的 **Settings -> Triggers -> Custom Domains** 中绑定你的加速域名（例如 `docker.yourdomain.com`）。
+## 客户端配置
 
-### 3. 配置安全 Secrets
-使用项目提供的管理脚本快速设置私有防护密钥：
-```bash
-./deploy.sh
-```
-- 选择 **2**：设置私有防护密钥 (`SECRET_TOKEN`)。
-- 选择 **3**（可选）：配置 Docker Hub 只读 Token。
-
----
-
-## 💻 客户端 Docker 配置
-
-### Docker Hub 免改名加速配置
-编辑 macOS (Docker Desktop / OrbStack) 或 Linux 服务器的 `/etc/docker/daemon.json`：
+`/etc/docker/daemon.json`（Docker Desktop / OrbStack 在设置里填 Registry mirrors）：
 
 ```json
 {
-  "registry-mirrors": [
-    "https://docker.yourdomain.com/v2/<你的SECRET_TOKEN>/"
-  ]
+  "registry-mirrors": ["https://docker.<你的域名>/v2/<SECRET_TOKEN>/"]
 }
 ```
 
-重启 Docker 服务后，直接拉取官方镜像即可全速直连加速：
+重启 Docker 后验证：
+
 ```bash
-docker pull nginx:latest
-docker pull redis:alpine
-docker pull ubuntu:22.04
+docker pull hello-world
+docker pull nginx:alpine
 ```
 
----
+注意：`registry-mirrors` 只对 Docker Hub 生效；拉 GHCR 等镜像仍需代理或改名走其它加速。分流规则里把 `+.cloudfront.docker.com` 设为 DIRECT，避免层下载走代理流量。
 
-## 🌐 进阶网络分流优化
+## 测试
 
-如果本地网络环境配置了分流策略管理，为了避免下载大体积镜像层时占用代理流量，建议将 Docker Hub 底层存储 CDN 域名配置为 **直接连接（DIRECT）**：
-
-- `+.cloudfront.docker.com`
-- `production.cloudfront.docker.com`
-
----
-
-## 📄 开源许可证
-[MIT License](LICENSE)
+```bash
+npm test
+```
