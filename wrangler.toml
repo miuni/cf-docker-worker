@@ -2,10 +2,4 @@ name = "cf-docker-worker"
 main = "src/index.js"
 compatibility_date = "2024-09-23"
 workers_dev = true
-
-# 自定义域名（推荐，workers.dev 在国内常被污染）：
-# 把下面改成你的域名并取消注释，再 push，Actions 会自动绑定；
-# 或在 Cloudflare Dashboard -> Workers -> cf-docker-worker
-#   -> Settings -> Domains & Routes -> Add Custom Domain 手动绑定。
-# routes = [{ pattern = "docker.example.com", custom_domain = true }]
-# Deployed via GitHub Actions.
+routes = [{ pattern = "doc.13141124.xyz", custom_domain = true }]
